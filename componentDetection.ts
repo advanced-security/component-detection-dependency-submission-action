@@ -1,6 +1,4 @@
-import * as github from '@actions/github'
 import * as core from '@actions/core'
-import { Octokit } from "octokit"
 import {
   BuildTarget,
   Package,
@@ -62,7 +60,7 @@ export default class ComponentDetection {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         core.debug(`Downloading latest release for ${process.platform} (attempt ${attempt}/${maxAttempts})`);
-        const downloadURL = await this.getLatestReleaseURL();
+        const downloadURL = this.getLatestReleaseURL();
         const response = await this.fetchWithProxy(new URL(downloadURL));
         if (!response.ok) {
           try {
@@ -262,35 +260,11 @@ export default class ComponentDetection {
     }
   }
 
-  private static async getLatestReleaseURL(): Promise<string> {
-    let githubToken = core.getInput('token') || process.env.GITHUB_TOKEN || "";
-
-    const githubAPIURL = 'https://api.github.com'
-
-    let ghesMode = github.context.apiUrl != githubAPIURL;
-    // If the we're running in GHES, then use an empty string as the token
-    if (ghesMode) {
-      githubToken = "";
-    }
-    // Keep retries in the acquisition loop so each run makes at most three attempts.
-    const octokit = new Octokit({ auth: githubToken, baseUrl: githubAPIURL, request: { fetch: this.fetchWithProxy}, retry: { enabled: false }, throttle: { enabled: false }, log: {
-      debug: core.debug,
-      info: core.info,
-      warn: core.warning,
-      error: core.error
-    }, });
-
-    const owner = "microsoft";
-    const repo = "component-detection";
-    core.debug("Attempting to download latest release from " + githubAPIURL);
-
-    const latestRelease = await octokit.request("GET /repos/{owner}/{repo}/releases/latest", {owner, repo});
+  // The release download redirect is served by github.com, not the REST API, so it needs no token
+  // and is not subject to the unauthenticated API rate limit shared by hosted runners on GHES and GHE.com.
+  private static getLatestReleaseURL(): string {
     const assetName = process.platform === "win32" ? "component-detection-win-x64.exe" : "component-detection-linux-x64";
-    const asset = latestRelease.data.assets.find((asset) => asset.name === assetName);
-    if (!asset) {
-      throw new Error(`No Component Detection release asset named ${assetName}`);
-    }
-    return asset.browser_download_url;
+    return `https://github.com/microsoft/component-detection/releases/latest/download/${assetName}`;
   }
 
   private static async fetchWithProxy(url: string | URL, options?: UndiciRequestInit) : Promise<UndiciResponse> {
