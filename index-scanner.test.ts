@@ -5,7 +5,6 @@ import { join } from "node:path";
 
 const executeScanner = jest.fn();
 const submitSnapshot = jest.fn().mockResolvedValue(undefined);
-const getRelease = jest.fn().mockRejectedValue(new Error("release unavailable"));
 const download: jest.MockedFunction<typeof fetch> = jest.fn();
 const warning = jest.fn();
 const errorLog = jest.fn();
@@ -20,11 +19,6 @@ jest.unstable_mockModule("@actions/core", () => ({
   ...core,
   warning,
   error: errorLog,
-}));
-jest.unstable_mockModule("octokit", () => ({
-  Octokit: class {
-    request = getRelease;
-  },
 }));
 jest.unstable_mockModule("@github/dependency-submission-toolkit", () => ({
   PackageCache: class {},
@@ -53,8 +47,7 @@ beforeEach(() => {
   jest.resetModules();
   executeScanner.mockReset();
   submitSnapshot.mockClear();
-  getRelease.mockReset().mockRejectedValue(new Error("release unavailable"));
-  download.mockReset();
+  download.mockReset().mockRejectedValue(new Error("download unavailable"));
   warning.mockClear();
   errorLog.mockClear();
   scanDirectory = mkdtempSync(join(tmpdir(), "component-detection-test-"));
@@ -123,22 +116,15 @@ test("does not submit when the scanner cannot be downloaded", async () => {
   expect(process.exitCode).toBe(1);
   expect(submitSnapshot).not.toHaveBeenCalled();
   expect(executeScanner).not.toHaveBeenCalled();
-  expect(getRelease).toHaveBeenCalledTimes(3);
+  expect(download).toHaveBeenCalledTimes(3);
 });
 
 describe("detector acquisition", () => {
-  const assetURL = "https://github.com/microsoft/component-detection/releases/download/test/component-detection";
+  const assetName = process.platform === "win32" ? "component-detection-win-x64.exe" : "component-detection-linux-x64";
+  const assetURL = `https://github.com/microsoft/component-detection/releases/latest/download/${assetName}`;
 
   beforeEach(() => {
     jest.useFakeTimers();
-    getRelease.mockResolvedValue({
-      data: {
-        assets: [{
-          name: process.platform === "win32" ? "component-detection-win-x64.exe" : "component-detection-linux-x64",
-          browser_download_url: assetURL,
-        }],
-      },
-    });
   });
 
   test("retries two HTTP failures and writes only the successful binary", async () => {
@@ -203,8 +189,7 @@ describe("detector acquisition", () => {
     expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("HTTP 502 Bad Gateway"));
   });
 
-  test.each(["request", "response body"])("retries release lookup and an interrupted %s", async (failure) => {
-    getRelease.mockRejectedValueOnce(new Error("release connection reset"));
+  test.each(["request", "response body"])("retries an interrupted %s", async (failure) => {
     if (failure === "request") {
       download.mockRejectedValueOnce(new Error("download interrupted"));
     } else {
@@ -221,10 +206,9 @@ describe("detector acquisition", () => {
     await jest.runAllTimersAsync();
     await acquisition;
 
-    expect(getRelease).toHaveBeenCalledTimes(3);
     expect(download).toHaveBeenCalledTimes(2);
-    expect(warning).toHaveBeenNthCalledWith(1, expect.stringContaining("release connection reset"));
-    expect(warning).toHaveBeenNthCalledWith(2, expect.stringContaining("download interrupted"));
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("download interrupted"));
     expect(readFileSync(detection.componentDetectionPath, "utf8")).toBe("detector binary");
   });
 
@@ -244,29 +228,17 @@ describe("detector acquisition", () => {
     expect(errorLog).toHaveBeenCalledWith(expect.stringContaining("fetch failed (caused by: socket hang up)"));
   });
 
-  test("succeeds immediately without retrying", async () => {
+  test("downloads the latest release asset without a REST API lookup", async () => {
     download.mockResolvedValue(new Response("detector binary"));
     const { default: detection } = await import("./componentDetection");
 
     await detection.downloadLatestRelease();
 
-    expect(getRelease).toHaveBeenCalledTimes(1);
     expect(download).toHaveBeenCalledTimes(1);
+    expect(download).toHaveBeenCalledWith(new URL(assetURL), expect.anything());
     expect(warning).not.toHaveBeenCalled();
     expect(errorLog).not.toHaveBeenCalled();
     expect(readFileSync(detection.componentDetectionPath, "utf8")).toBe("detector binary");
-  });
-
-  test("reports a missing platform asset without downloading or writing it", async () => {
-    getRelease.mockResolvedValue({ data: { assets: [] } });
-    const { default: detection } = await import("./componentDetection");
-    const rejection = expect(detection.downloadLatestRelease()).rejects.toThrow("No Component Detection release asset");
-
-    await jest.runAllTimersAsync();
-    await rejection;
-
-    expect(download).not.toHaveBeenCalled();
-    expect(existsSync(detection.componentDetectionPath)).toBe(false);
   });
 });
 
