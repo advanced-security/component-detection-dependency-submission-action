@@ -9,6 +9,12 @@ inputs:
     description: 'The path to the directory containing the environment files to upload. Defaults to Actions working directory.'
     required: false
     default: '.'
+  component-detection-url:
+    description: 'Direct HTTP(S) URL of a Component Detection executable, for example from a release mirror or artifact repository. Skips GitHub release lookup; must match the runner platform. Defaults to discovering the latest GitHub release.'
+    required: false
+  component-detection-headers:
+    description: 'Optional HTTP headers as a JSON object with string values. Requires component-detection-url. Use Actions secrets for credentials. Headers are only sent to the configured origin; cross-origin redirects fail.'
+    required: false
   fail-on-empty:
     description: 'Fail without submitting a snapshot when no dependencies are found. Enable only when the scanned project is expected to have external dependencies.'
     required: false
