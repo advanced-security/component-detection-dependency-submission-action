@@ -4,6 +4,8 @@ export default class ComponentDetection {
     static outputPath: string;
     static scanAndGetManifests(path: string): Promise<Manifest[] | undefined>;
     static downloadLatestRelease(): Promise<void>;
+    private static getDownloadHeaders;
+    private static downloadWithHeaders;
     static runComponentDetection(path: string): Promise<void>;
     private static getComponentDetectionParameters;
     static getManifestsFromResults(): Promise<Manifest[] | undefined>;
