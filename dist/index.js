@@ -169202,7 +169202,7 @@ function exportVariable(name, val) {
  * ```
  */
 function core_setSecret(secret) {
-    issueCommand('add-mask', {}, secret);
+    command_issueCommand('add-mask', {}, secret);
 }
 /**
  * Prepends inputPath to the PATH (for this action and future actions)
@@ -188107,9 +188107,12 @@ var dist_bundle_OAuthApp = OAuthApp.defaults({ Octokit: dist_bundle_Octokit });
 // EXTERNAL MODULE: ./node_modules/dotenv/dist/index.cjs
 var dist = __nccwpck_require__(88230);
 var dist_default = /*#__PURE__*/__nccwpck_require__.n(dist);
+// EXTERNAL MODULE: external "node:http"
+var external_node_http_ = __nccwpck_require__(37067);
 // EXTERNAL MODULE: ./node_modules/undici/index.js
 var node_modules_undici_0 = __nccwpck_require__(46752);
 ;// CONCATENATED MODULE: ./componentDetection.ts
+
 
 
 
@@ -188152,14 +188155,20 @@ class ComponentDetection {
             external_fs_default().rmSync(this.outputPath, { force: true });
         }
     }
-    // Get the latest release from the component-detection repo and download its executable.
+    // Download the configured executable, or discover the latest GitHub release.
     static async downloadLatestRelease() {
+        const customURL = getInput('component-detection-url');
+        const headers = this.getDownloadHeaders(customURL);
         const maxAttempts = 3;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
-                core_debug(`Downloading latest release for ${process.platform} (attempt ${attempt}/${maxAttempts})`);
-                const downloadURL = await this.getLatestReleaseURL();
-                const response = await this.fetchWithProxy(new URL(downloadURL));
+                core_debug(`Downloading Component Detection for ${process.platform} (attempt ${attempt}/${maxAttempts})`);
+                const downloadURL = customURL || await this.getLatestReleaseURL();
+                const url = new URL(downloadURL);
+                if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+                    throw new Error('Component Detection download URL must use HTTP or HTTPS');
+                }
+                const response = await this.downloadWithHeaders(url, headers);
                 if (!response.ok) {
                     try {
                         await response.body?.cancel();
@@ -188185,6 +188194,69 @@ class ComponentDetection {
                 await new Promise((resolve) => setTimeout(() => resolve(undefined), retryDelay));
             }
         }
+    }
+    static getDownloadHeaders(customURL) {
+        const input = getInput('component-detection-headers');
+        if (!input) {
+            return undefined;
+        }
+        core_setSecret(input);
+        if (!customURL) {
+            throw new Error('component-detection-headers requires component-detection-url');
+        }
+        let parsed;
+        try {
+            parsed = JSON.parse(input);
+        }
+        catch {
+            throw new Error('component-detection-headers must be a JSON object with string values');
+        }
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+            throw new Error('component-detection-headers must be a JSON object with string values');
+        }
+        const entries = Object.entries(parsed);
+        for (const [, value] of entries) {
+            if (typeof value === 'string' && value) {
+                core_setSecret(value);
+            }
+        }
+        for (const [name, value] of entries) {
+            if (typeof value !== 'string') {
+                throw new Error('component-detection-headers must be a JSON object with string values');
+            }
+            try {
+                (0,external_node_http_.validateHeaderName)(name);
+                (0,external_node_http_.validateHeaderValue)(name, value);
+            }
+            catch {
+                // Native validation errors can contain credentials, so do not include their details.
+                throw new Error('component-detection-headers contains an invalid HTTP header name or value');
+            }
+        }
+        return Object.fromEntries(entries);
+    }
+    static async downloadWithHeaders(url, headers) {
+        if (!headers || Object.keys(headers).length === 0) {
+            return this.fetchWithProxy(url);
+        }
+        const origin = url.origin;
+        for (let redirects = 0; redirects <= 20; redirects++) {
+            const response = await this.fetchWithProxy(url, { headers, redirect: 'manual' });
+            if (![301, 302, 303, 307, 308].includes(response.status)) {
+                return response;
+            }
+            const location = response.headers.get('location');
+            if (!location) {
+                return response;
+            }
+            await response.body?.cancel();
+            const nextURL = new URL(location, url);
+            if (nextURL.origin !== origin || nextURL.username || nextURL.password) {
+                throw new Error('Component Detection download refused a cross-origin or credential-bearing redirect with custom headers');
+            }
+            url = nextURL;
+        }
+        throw new Error('Component Detection download exceeded 20 redirects');
     }
     // Run the component-detection CLI on the path specified
     static async runComponentDetection(path) {

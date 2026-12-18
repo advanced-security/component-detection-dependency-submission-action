@@ -13,6 +13,7 @@ import * as exec from '@actions/exec';
 import dotenv from 'dotenv'
 import os from 'os';
 import path from 'path';
+import { validateHeaderName, validateHeaderValue } from 'node:http';
 import { 
   EnvHttpProxyAgent, 
   fetch as undiciFetch, 
@@ -56,14 +57,20 @@ export default class ComponentDetection {
       fs.rmSync(this.outputPath, { force: true });
     }
   }
-  // Get the latest release from the component-detection repo and download its executable.
+  // Download the configured executable, or discover the latest GitHub release.
   public static async downloadLatestRelease() {
+    const customURL = core.getInput('component-detection-url');
+    const headers = this.getDownloadHeaders(customURL);
     const maxAttempts = 3;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        core.debug(`Downloading latest release for ${process.platform} (attempt ${attempt}/${maxAttempts})`);
-        const downloadURL = await this.getLatestReleaseURL();
-        const response = await this.fetchWithProxy(new URL(downloadURL));
+        core.debug(`Downloading Component Detection for ${process.platform} (attempt ${attempt}/${maxAttempts})`);
+        const downloadURL = customURL || await this.getLatestReleaseURL();
+        const url = new URL(downloadURL);
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+          throw new Error('Component Detection download URL must use HTTP or HTTPS');
+        }
+        const response = await this.downloadWithHeaders(url, headers);
         if (!response.ok) {
           try {
             await response.body?.cancel();
@@ -88,6 +95,71 @@ export default class ComponentDetection {
         await new Promise((resolve) => setTimeout(() => resolve(undefined), retryDelay));
       }
     }
+  }
+
+  private static getDownloadHeaders(customURL: string): Record<string, string> | undefined {
+    const input = core.getInput('component-detection-headers');
+    if (!input) {
+      return undefined;
+    }
+    core.setSecret(input);
+    if (!customURL) {
+      throw new Error('component-detection-headers requires component-detection-url');
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(input);
+    } catch {
+      throw new Error('component-detection-headers must be a JSON object with string values');
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new Error('component-detection-headers must be a JSON object with string values');
+    }
+    const entries = Object.entries(parsed);
+    for (const [, value] of entries) {
+      if (typeof value === 'string' && value) {
+        core.setSecret(value);
+      }
+    }
+    for (const [name, value] of entries) {
+      if (typeof value !== 'string') {
+        throw new Error('component-detection-headers must be a JSON object with string values');
+      }
+      try {
+        validateHeaderName(name);
+        validateHeaderValue(name, value);
+      } catch {
+        // Native validation errors can contain credentials, so do not include their details.
+        throw new Error('component-detection-headers contains an invalid HTTP header name or value');
+      }
+    }
+    return Object.fromEntries(entries);
+  }
+
+  private static async downloadWithHeaders(url: URL, headers?: Record<string, string>): Promise<UndiciResponse> {
+    if (!headers || Object.keys(headers).length === 0) {
+      return this.fetchWithProxy(url);
+    }
+
+    const origin = url.origin;
+    for (let redirects = 0; redirects <= 20; redirects++) {
+      const response = await this.fetchWithProxy(url, { headers, redirect: 'manual' });
+      if (![301, 302, 303, 307, 308].includes(response.status)) {
+        return response;
+      }
+      const location = response.headers.get('location');
+      if (!location) {
+        return response;
+      }
+      await response.body?.cancel();
+      const nextURL = new URL(location, url);
+      if (nextURL.origin !== origin || nextURL.username || nextURL.password) {
+        throw new Error('Component Detection download refused a cross-origin or credential-bearing redirect with custom headers');
+      }
+      url = nextURL;
+    }
+    throw new Error('Component Detection download exceeded 20 redirects');
   }
 
   // Run the component-detection CLI on the path specified
